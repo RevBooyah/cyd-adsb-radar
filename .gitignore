@@ -1,0 +1,27 @@
+.pio/
+.vscode/
+.DS_Store
+.cache/
+Thumbs.db
+build/
+*.bin
+*.elf
+*.map
+*.log
+secrets.*
+config.local.*
+.env
+.env.*
+# Personal planning notes and hardware photos; not project distribution.
+RESEARCH.md
+IDEA.md
+*.jpg
+*.jpeg
+# Captured local receiver data stays private.
+tests/fixtures/local-*
+# Local tooling, not project content.
+AGENTS.md
+CLAUDE.md
+.claude/
+.multica/
+.pi/

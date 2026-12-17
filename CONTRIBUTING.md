@@ -57,6 +57,10 @@ receiver container or publish network ports.
 
 ## Release hygiene
 
+`tools/release.sh v<version>` builds the release files in `build/release`: one image
+per display type, third-party license notices and checksums. Flash the image to a
+real board before publishing it, and tag the exact commit it was built from.
+
 Before a public release: scan tracked files for personal configuration, verify
 dependency licenses, and confirm the project license with the owner. Do not claim
 unsupported boards or untested functionality are verified.

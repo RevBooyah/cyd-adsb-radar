@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-17
+
+First public release.
+
 ### Added
 
 - Portable, host-testable radar data core (`radar_core`) with bounded target and
@@ -30,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   location. With weather on, the clock follows daylight saving using the
   location's offset from the weather data.
 
+- Ready-made firmware files for both display types, and `tools/release.sh` to
+  build them. Firmware no longer contains the builder's home folder path.
 - GPL-3.0 license.
 - README demo image, and a tool that renders it from the real display code.
 
@@ -39,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   longer show `NO FEED`. Above 48 aircraft, the nearest ones are kept.
 - Saving setup for a Wi-Fi network with no password no longer fails.
 - Reopening setup and letting it time out no longer leaves Wi-Fi off.
+- On a new board, the setup network no longer disappears after 10 minutes while
+  the screen still says to join it.
 
 ### Changed
 

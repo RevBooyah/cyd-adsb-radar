@@ -152,11 +152,10 @@ void setup() {
   if (!radar::validSettings(settings)) {
     renderer.message("SETUP", "Join Wi-Fi:", "CYD-Radar-Setup", "then open a browser");
     radar::Settings out;
-    if (radar::runProvisioning(out, settings)) {
-      ESP.restart();
-    }
-    // Timed out; stay on this screen. Long-press BOOT re-enters setup.
-    return;
+    radar::runProvisioning(out, settings);
+    // Saved, or timed out with nothing saved: restart. With no settings that
+    // reopens setup, so the screen never asks to join a network that is gone.
+    ESP.restart();
   }
 
   renderer.message("CYD RADAR", "Connecting to Wi-Fi", settings.ssid, "");

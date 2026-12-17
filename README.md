@@ -25,7 +25,8 @@ This is a display toy. **Do not use it for navigation or safety.**
 
 - An **ESP32-2432S028** board (2.8" 320×240, resistive touch).
 - An ADS-B receiver on your network (see the next section).
-- [PlatformIO](https://platformio.org/) 6.x to build and flash.
+- A USB data cable and a computer. You can flash a ready-made file or build it
+  yourself.
 
 ## Getting a receiver
 
@@ -57,17 +58,46 @@ them.** Set them in the receiver software, not on this device. In the first
 container above they are `HTML_SITE_LAT` and `HTML_SITE_LON`, and if left unset
 they default to a point in Italy.
 
-## Build and flash
+## Which display do you have?
 
 The board is sold with two different display controllers. Pick the matching
-profile; if the screen stays blank or the colors look wrong, try the other one.
+version; if the screen stays blank or the colors look wrong, try the other one.
 
-| Profile | Controller | Usually found on |
-|---|---|---|
-| `cyd-ili9341` | ILI9341 | Older boards with one USB port |
-| `cyd-st7789` | ST7789 | Newer boards with two USB ports (USB-C and micro) |
+| Controller | Usually found on | Release file ends in | Build profile |
+|---|---|---|---|
+| ILI9341 | Older boards with one USB port | `ili9341.bin` | `cyd-ili9341` |
+| ST7789 | Newer boards with two USB ports (USB-C and micro) | `st7789.bin` | `cyd-st7789` |
 
-From a copy of this repository:
+## Flash a ready-made file
+
+Download the `.bin` for your display from the
+[latest release](https://github.com/aerocraftlabs/CYD-1090-plotter/releases).
+It is one complete image that goes at address `0x0`. **Flashing it erases the
+saved settings**, so you go through [Setup](#setup) again, including after an
+update.
+
+**From a browser** (Chrome or Edge on a computer), using
+[Espressif's web flasher](https://espressif.github.io/esptool-js/):
+
+1. Plug in the board and close any other program using its serial port.
+2. Under **Program**, set the baud rate to `115200`, click **Connect** and choose
+   the board's port.
+3. Set **Flash Address** to `0x0`, choose the `.bin` file, and click **Program**.
+4. When it finishes, press **RST** on the board.
+
+**From a terminal**, using [esptool](https://docs.espressif.com/projects/esptool/):
+
+```bash
+pip install esptool
+python -m esptool --chip esp32 --baud 115200 write_flash 0x0 <file>.bin
+```
+
+If it cannot connect, hold **BOOT**, tap **RST**, release **BOOT**, and try again.
+
+## Build it yourself
+
+You need [PlatformIO](https://platformio.org/) 6.x. From a copy of this
+repository:
 
 ```bash
 pio run -e cyd-st7789 -t upload
@@ -107,7 +137,9 @@ connects. To turn weather on or off later, hold BOOT for 3 seconds to reopen set
 ### Good to know
 
 The setup network is open and unencrypted, so run setup somewhere you trust.
-It closes after 10 minutes.
+When you open it from the radar
+(hold BOOT), it closes after 10 minutes. On a new board it stays available until
+you save.
 
 ## Controls
 
@@ -138,7 +170,7 @@ mode and the screen stays blank until you reset it.
 Aircraft data stays on your network. The only internet request the board can make
 is for weather, which is **off by default**. Wi-Fi credentials are stored on the
 board in unencrypted flash, so erase it before giving it away:
-`pio run -e <profile> -t erase`.
+`python -m esptool --chip esp32 erase_flash` or `pio run -e <profile> -t erase`.
 
 ## Weather
 

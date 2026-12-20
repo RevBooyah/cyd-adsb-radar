@@ -219,8 +219,9 @@ Two fields control this:
 
 The board has no spare memory for HTTPS, so airline and route come from a small
 proxy on your LAN, `tools/lookup_proxy/lookup_proxy.py`. It needs only Python 3,
-asks [adsbdb.com](https://www.adsbdb.com) (free, no key) and caches the answers.
-Each aircraft is looked up once, when it first enters the ring.
+asks [adsbdb.com](https://www.adsbdb.com) and then [hexdb.io](https://hexdb.io)
+(both free, no key) and caches the answers. Each aircraft is looked up once,
+when it first enters the ring.
 
 ### Setting up the lookup proxy
 
@@ -262,22 +263,56 @@ changed by adding `Environment=LOOKUP_PORT=...` or
 
 ### What to expect from the data
 
-Type, registration and owner come from the airframe's hex code, so they do
-not depend on which flight it is operating. **Routes are matched by callsign
-and can be stale**: in a first test, both airline flights checked overhead in
-New Mexico came back with routes nowhere near it. General-aviation aircraft have no route; the panel shows the
-registered owner. The proxy sends the aircraft's hex code and callsign to
-adsbdb.com, nothing else.
+- **Type, registration and owner** come from the airframe's hex code, so they
+  do not depend on which flight it is operating. adsbdb is asked first, then
+  hexdb.io, which knows many light aircraft adsbdb does not.
+- **Routes are matched by callsign and are often out of date.** On the first
+  day of use, most airline flights over New Mexico came back with routes
+  nowhere near it. So the proxy checks each route against the receiver's
+  location: it is shown only if the great circle between the two airports
+  passes within 100 nm of the receiver (or 15% of the route's length, if more).
+  If adsbdb's route fails, hexdb.io's is tried; if both fail, no route is shown
+  rather than a wrong one. A route that passes this check can still be wrong.
+- **Airline name** is the airframe's operator when its code matches the
+  callsign, otherwise the callsign's airline, otherwise the owner.
+- General-aviation aircraft have no route; the panel shows the owner.
+
+The proxy finds the receiver's location from the receiver's own
+`receiver.json` on the same machine. If it runs elsewhere, set
+`LOOKUP_LAT` and `LOOKUP_LON`, or `LOOKUP_RECEIVER` to that file's address.
+It sends each aircraft's hex code and callsign to adsbdb.com and hexdb.io,
+nothing else.
+
+### The flight actually in the air (FlightAware AeroAPI)
+
+The free sources only know what a callsign usually flies. FlightAware's
+[AeroAPI](https://www.flightaware.com/commercial/aeroapi/) knows the flight in
+the air now. It needs your own key and is charged per request. To use it, add
+your key to the service and restart it:
+
+```
+sudo systemctl edit cyd-radar-lookup
+```
+
+and enter:
+
+```
+[Service]
+Environment=AEROAPI_KEY=your-key-here
+```
+
+then `sudo systemctl restart cyd-radar-lookup`. The proxy then asks AeroAPI
+first for airline callsigns (three letters and a number), once per flight
+entering the ring, cached for six hours. The key stays on the Pi and never goes
+near the board. **This path has only been tested against a made-up reply in
+AeroAPI's documented format, not the real service.**
 
 ### Using another data source
 
-The proxy is the place to swap in a different lookup service, including one
-that needs a key or token, such as FlightAware AeroAPI, which returns the
-flight actually in the air. Only `upstream()` and `lookup()` in
-`lookup_proxy.py` need to change, as long as the reply keeps the same six keys
-(`airline`, `origin`, `dest`, `type`, `reg`, `owner`). The key stays on the Pi
-and never goes near the board, and the cache keeps a metered service's request
-count low: one lookup per aircraft entering the ring.
+To use a different lookup service, change `aircraft()` and `route()` in
+`lookup_proxy.py` and keep the reply's six keys (`airline`, `origin`, `dest`,
+`type`, `reg`, `owner`). `python3 tools/lookup_proxy/test_lookup_proxy.py` runs
+the proxy's tests without touching the network.
 
 The same approach would work for the aircraft feed itself. The board reads any
 plain-HTTP address that serves `aircraft.json` and `receiver.json` in
@@ -314,7 +349,8 @@ mode and the screen stays blank until you reset it.
 Aircraft data stays on your network. The only internet request the board can make
 is for weather, which is **off by default**. If you run the optional lookup
 proxy, that proxy (not the board) sends the hex code and callsign of each
-aircraft entering the detail ring to adsbdb.com. Wi-Fi credentials are stored on the
+aircraft entering the detail ring to adsbdb.com and hexdb.io (and to FlightAware
+if you add an AeroAPI key). Wi-Fi credentials are stored on the
 board in unencrypted flash, so erase it before giving it away:
 `python -m esptool --chip esp32 erase_flash` or `pio run -e <profile> -t erase`.
 
@@ -357,7 +393,8 @@ PiAware / SkyAware 11.1:
 | All five color themes | Work |
 | Time zone | US Mountain checked on the board; rules covered by a host test |
 | `cyd-st7789` build | Compiles; **not tested on an ST7789 board with this fork's changes** |
-| Lookup proxy | Runs on the PiAware Pi (Raspberry Pi OS, Python 3.13) against live adsbdb; the board's lookups reach it |
+| Lookup proxy | Runs on the PiAware Pi (Raspberry Pi OS, Python 3.13) against live adsbdb and hexdb.io; the board's lookups reach it |
+| Lookup proxy with AeroAPI | Offline test only; **not tested against the real service** |
 | Airline and route lines in the panel | Rendered on the host; **not yet confirmed on the board's screen** |
 | Weather with this fork's changes | **Not re-tested** |
 | Busy feeds | Host test parses 130 aircraft in the 32 KB budget; more than fit are dropped, nearest kept. **Not tested on hardware** |
@@ -377,7 +414,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for tests and project scope, and
 
 - [aerocraftlabs/CYD-1090-plotter](https://github.com/aerocraftlabs/CYD-1090-plotter),
   the project this is forked from.
-- [adsbdb](https://www.adsbdb.com) for aircraft and route data.
+- [adsbdb](https://www.adsbdb.com) and [hexdb.io](https://hexdb.io) for aircraft
+  and route data.
 - [Open-Meteo](https://open-meteo.com/) for weather.
 - TFT_eSPI, ArduinoJson and XPT2046_Bitbang_Slim.
 

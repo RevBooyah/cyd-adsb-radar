@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   be changed without setup mode or retyping the Wi-Fi password.
 - Color themes: green, amber, blue, white, red (night).
 - Time zone setting with daylight-saving rules, no internet needed.
+- Lookup proxy: hexdb.io as a second source, routes checked against the
+  receiver's location and dropped when implausible, airline name taken from the
+  airframe's operator when it matches the callsign, optional AeroAPI key.
 - Aircraft colored by altitude (optional) and drawn in a shape that follows
   the ADS-B emitter category.
 

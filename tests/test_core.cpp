@@ -2,6 +2,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <cstring>
 #include <limits>
 using namespace radar;
@@ -17,7 +19,10 @@ static void geography() {
     assert(std::fabs(p.north-60.04)<0.1 && std::fabs(p.east)<0.01);
     assert(inRange(p,75) && !inRange(p,30));
     assert(!inRange(p,-1));
-    assert(nextRange(30)==50 && nextRange(50)==100 && nextRange(100)==150 && nextRange(150)==30 && nextRange(0)==30);
+    assert(nextRange(5)==10 && nextRange(10)==20 && nextRange(20)==30 && nextRange(30)==50 && nextRange(100)==150 && nextRange(150)==5 && nextRange(0)==5);
+    assert(validRange(10) && validRange(150) && !validRange(0) && !validRange(15));
+    assert(shapeFor("A1")==SHAPE_LIGHT && shapeFor("A3")==SHAPE_AIRLINER && shapeFor("A5")==SHAPE_HEAVY);
+    assert(shapeFor("A7")==SHAPE_ROTOR && shapeFor("B2")==SHAPE_UNKNOWN && shapeFor("")==SHAPE_UNKNOWN && shapeFor("A10")==SHAPE_UNKNOWN);
     std::puts("PASS geography");
 }
 static void urls() {
@@ -34,6 +39,8 @@ static void urls() {
         "http://adsb/other.json","http://[::1]/aircraft.json"};
     for (const char* s:bad) { assert(!validFeedUrl(s)); assert(receiverUrl(s).empty()); }
     assert(receiverUrl("http://adsb:65535/data/aircraft.json")=="http://adsb:65535/data/receiver.json");
+    assert(validLookupUrl("") && validLookupUrl("http://192.168.50.92:8091") && validLookupUrl("http://pi.local"));
+    assert(!validLookupUrl("https://pi:8091") && !validLookupUrl("pi:8091") && !validLookupUrl("http://pi:8091?x"));
     std::puts("PASS urls");
 }
 static Observation obs(const char* id,double t,double lon=0) {
@@ -139,4 +146,28 @@ static void nearest() {
     assert(n==MAX_AIRCRAFT && found==1);
     std::puts("PASS nearest aircraft kept");
 }
-int main() { nearest(); geography(); urls(); freshness(); trails(); center(); timefmt(); }
+static void nearestDetail() {
+    Model m; m.setCenter(geo(0,0));
+    assert(nearestWithin(m,5)==-1);
+    // 0.05 deg of longitude at the equator is 3 nm; 0.02 deg is 1.2 nm.
+    Observation o[2]={obs("aaaaaa",100,0.05),obs("bbbbbb",100,0.02)};
+    m.update(o,2,100,0);
+    float d=0;
+    const int i=nearestWithin(m,5,&d);
+    assert(i>=0 && std::strcmp(m.aircraft[i].current.hex,"bbbbbb")==0 && std::fabs(d-1.2f)<0.05f);
+    assert(nearestWithin(m,1)==-1 && nearestWithin(m,0)==-1);
+    std::puts("PASS nearest within detail distance");
+}
+static void zones() {
+    setenv("TZ","MST7MDT,M3.2.0,M11.1.0",1); tzset();
+    assert(localOffsetMinutes(1797800000)==-420);  // 20 Dec 2026: standard time
+    assert(localOffsetMinutes(1782900000)==-360);  // 1 Jul 2026: daylight time
+    assert(localOffsetMinutes(1798761600+3600)==-420);  // 1 Jan 2027 01:00 UTC: still 31 Dec locally
+    assert(localOffsetMinutes(0)==0);
+    setenv("TZ","CET-1CEST,M3.5.0,M10.5.0/3",1); tzset();
+    assert(localOffsetMinutes(1798761600-1800)==60);  // 31 Dec 23:30 UTC: already 1 Jan locally
+    std::puts("PASS time zones");
+}
+int main() {
+    zones();
+    nearest(); nearestDetail(); geography(); urls(); freshness(); trails(); center(); timefmt(); }

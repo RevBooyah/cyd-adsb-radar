@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 
@@ -15,6 +16,7 @@ const int MAX_BODY = 512 * 1024;  // aircraft.json, streamed and never buffered 
 const uint32_t MAX_BODY_MS = 8000;
 const int MAX_RECEIVER_BODY = 2048;
 const int MAX_WEATHER_BODY = 4096;
+const int MAX_DETAIL_BODY = 1024;
 
 // Caps both bytes and total time, for servers that send no Content-Length.
 struct BoundedReader {
@@ -34,7 +36,7 @@ struct BoundedReader {
 };
 } // namespace
 
-FetchResult fetchAircraft(const char* url, const Geo* center) {
+FetchResult fetchAircraft(const char* url, const Geo* center, bool hideGround) {
   FetchResult r;
   HTTPClient client;
   client.setConnectTimeout(3000);
@@ -71,7 +73,7 @@ FetchResult fetchAircraft(const char* url, const Geo* center) {
   float distances[MAX_AIRCRAFT];
   for (JsonObjectConst o : arr) {
     feed::Observation fo;
-    if (feed::parseObservation(o, epoch, fo)) {
+    if (feed::parseObservation(o, epoch, fo) && !(hideGround && fo.onGround)) {
       Observation ro;  // zero-filled, so the copies below stay terminated
       std::strncpy(ro.hex, fo.hex, 8);
       std::strncpy(ro.callsign, fo.callsign, 8);
@@ -80,6 +82,11 @@ FetchResult fetchAircraft(const char* url, const Geo* center) {
       ro.track = fo.track;
       ro.hasTrack = fo.hasTrack;
       ro.positionEpoch = fo.positionEpoch;
+      ro.altFt = static_cast<int32_t>(fo.altFt);
+      ro.hasAlt = fo.hasAlt;
+      ro.gs = fo.gs;
+      ro.hasGs = fo.hasGs;
+      ro.shape = shapeFor(fo.category);
       float distance = 0;  // without a center, keep the first that fit
       if (center) {
         const Point p = project(*center, ro.pos);
@@ -117,6 +124,37 @@ bool fetchReceiverCenter(const char* url, Geo& center) {
   center.lat = doc["lat"].as<double>();
   center.lon = doc["lon"].as<double>();
   return validGeo(center);
+}
+
+bool fetchDetail(const char* base, const char* hex, const char* callsign, Detail& out) {
+  // hex and callsign come off the air: pass on only letters and digits.
+  char cs[9] = {};
+  size_t n = 0;
+  for (const char* p = callsign; *p && n < 8; ++p)
+    if (std::isalnum(static_cast<unsigned char>(*p))) cs[n++] = *p;
+  char url[128];
+  if (std::snprintf(url, sizeof(url), "%s/lookup?hex=%s&cs=%s", base,
+                    hex[0] == '~' ? hex + 1 : hex, cs) >= static_cast<int>(sizeof(url)))
+    return false;
+  HTTPClient client;
+  client.setConnectTimeout(3000);
+  client.setTimeout(8000);  // the proxy may be asking the internet
+  if (!client.begin(url)) return false;
+  const int code = client.GET();
+  if (code != HTTP_CODE_OK || client.getSize() > MAX_DETAIL_BODY) {
+    client.end();
+    return false;
+  }
+  String body = client.getString();
+  client.end();
+  if (body.length() > static_cast<size_t>(MAX_DETAIL_BODY)) return false;
+  DynamicJsonDocument doc(1024);
+  if (deserializeJson(doc, body) || !doc.is<JsonObjectConst>()) return false;
+  out = Detail{};
+  feed::parseDetail(doc.as<JsonObjectConst>(), out);
+  std::strncpy(out.hex, hex, 8);
+  std::strncpy(out.callsign, callsign, 8);
+  return true;
 }
 
 bool fetchWeather(Geo location, bool metric, wx::Weather& out) {

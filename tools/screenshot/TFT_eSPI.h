@@ -18,6 +18,10 @@ enum { TL_DATUM = 0, TC_DATUM = 1, TR_DATUM = 2 };
 class TFT_eSPI {
  public:
   virtual ~TFT_eSPI() {}
+  void startWrite() {}
+  void endWrite() {}
+  void setAddrWindow(int, int, int, int) {}
+  void pushPixels(const void*, unsigned) {}
   void setTextFont(int) {}
   void setTextSize(int) {}
   void setTextWrap(bool, bool) {}

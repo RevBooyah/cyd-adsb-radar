@@ -18,6 +18,12 @@ const char* K_UTC = "utc";
 const char* K_FLIP = "flip";
 const char* K_WX = "wx";
 const char* K_METRIC = "metric";
+const char* K_LOOKUP = "lookup";
+const char* K_DETAIL = "detail";
+const char* K_GROUND = "ground";
+const char* K_THEME = "theme";
+const char* K_ALTCOL = "altcol";
+const char* K_ZONE = "zone";
 } // namespace
 
 bool loadSettings(Settings& out) {
@@ -29,12 +35,18 @@ bool loadSettings(Settings& out) {
     p.getString(K_SSID, out.ssid, sizeof(out.ssid));
     p.getString(K_PASS, out.pass, sizeof(out.pass));
     p.getString(K_URL, out.feedUrl, sizeof(out.feedUrl));
-    out.range = p.getUInt(K_RANGE, 30);
+    out.range = p.getUInt(K_RANGE, 10);
     out.touchEnabled = p.getBool(K_TOUCH, true);
     out.utcOffsetMinutes = static_cast<int>(p.getInt(K_UTC, 0));
     out.flip180 = p.getBool(K_FLIP, false);
     out.weatherEnabled = p.getBool(K_WX, false);
     out.metricUnits = p.getBool(K_METRIC, false);
+    p.getString(K_LOOKUP, out.lookupUrl, sizeof(out.lookupUrl));
+    out.detailMiles = p.getFloat(K_DETAIL, 3);
+    out.hideGround = p.getBool(K_GROUND, true);
+    out.theme = p.getUChar(K_THEME, 0) % THEME_COUNT;
+    out.altColors = p.getBool(K_ALTCOL, true);
+    out.zone = p.getUChar(K_ZONE, 0) % ZONE_COUNT;
   }
   out.configured = cfg;
   p.end();
@@ -54,6 +66,12 @@ bool saveSettings(const Settings& s) {
                   p.putBool(K_FLIP, s.flip180) &&
                   p.putBool(K_WX, s.weatherEnabled) &&
                   p.putBool(K_METRIC, s.metricUnits) &&
+                  p.putString(K_LOOKUP, s.lookupUrl) == std::strlen(s.lookupUrl) &&
+                  p.putFloat(K_DETAIL, s.detailMiles) &&
+                  p.putBool(K_GROUND, s.hideGround) &&
+                  p.putUChar(K_THEME, s.theme) &&
+                  p.putBool(K_ALTCOL, s.altColors) &&
+                  p.putUChar(K_ZONE, s.zone) &&
                   p.putBool(K_CFG, true);
   p.end();
   return ok;

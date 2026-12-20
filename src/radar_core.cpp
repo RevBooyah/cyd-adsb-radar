@@ -86,7 +86,39 @@ bool inRange(Point p,float range) {
     return std::isfinite(range) && range>=0 && std::isfinite(p.east) &&
         std::isfinite(p.north) && std::hypot(p.east,p.north)<=range;
 }
-unsigned nextRange(unsigned current) { return current==30 ? 50 : current==50 ? 100 : current==100 ? 150 : 30; }
+unsigned nextRange(unsigned current) {
+    for(size_t i=0;i+1<RANGE_COUNT;++i) if(current==RANGES[i]) return RANGES[i+1];
+    return RANGES[0];
+}
+bool validRange(unsigned range) {
+    for(unsigned r:RANGES) if(r==range) return true;
+    return false;
+}
+int nearestWithin(const Model& m,float nm,float* distanceNm) {
+    int best=-1; float bestD=nm;
+    if(!m.hasCenter || !(nm>0)) return -1;
+    for(size_t i=0;i<MAX_AIRCRAFT;++i) {
+        if(!m.aircraft[i].active) continue;
+        const Point p=project(m.center,m.aircraft[i].current.pos);
+        const float d=std::hypot(p.east,p.north);
+        if(std::isfinite(d) && d<=bestD) { bestD=d; best=static_cast<int>(i); }
+    }
+    if(best>=0 && distanceNm) *distanceNm=bestD;
+    return best;
+}
+Shape shapeFor(const char* c) {
+    if(!c || c[0]!='A' || !c[1] || c[2]) return SHAPE_UNKNOWN;
+    switch(c[1]) {
+        case '1': return SHAPE_LIGHT;
+        case '2': case '3': case '6': return SHAPE_AIRLINER;
+        case '4': case '5': return SHAPE_HEAVY;
+        case '7': return SHAPE_ROTOR;
+        default: return SHAPE_UNKNOWN;
+    }
+}
+bool validLookupUrl(const std::string& url) {
+    return url.empty() || validFeedUrl(url+"/aircraft.json");
+}
 bool validFeedUrl(const std::string& url) {
     const std::string suffix="/aircraft.json";
     if (url.compare(0,7,"http://")!=0 || url.size()<7+suffix.size() ||
@@ -127,6 +159,15 @@ bool validFeedUrl(const std::string& url) {
 }
 std::string receiverUrl(const std::string& url) {
     return validFeedUrl(url) ? url.substr(0,url.rfind('/'))+"/receiver.json" : "";
+}
+int localOffsetMinutes(double epochUtc) {
+    if (!std::isfinite(epochUtc) || epochUtc <= 0) return 0;
+    const std::time_t t = static_cast<std::time_t>(epochUtc);
+    std::tm local{}, utc{};
+    if (!localtime_r(&t, &local) || !gmtime_r(&t, &utc)) return 0;
+    int days = local.tm_yday - utc.tm_yday;  // -1, 0 or 1, except across New Year
+    if (days > 1) days = -1; else if (days < -1) days = 1;
+    return days * 1440 + (local.tm_hour - utc.tm_hour) * 60 + local.tm_min - utc.tm_min;
 }
 void formatLocalTime(double epochUtc, int offsetMinutes,
                      char* timeOut, size_t timeCap,

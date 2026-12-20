@@ -6,6 +6,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Detail ring: configurable distance (miles); the nearest aircraft inside it is
+  bracketed and described in the left panel (callsign, altitude, speed, distance).
+- Optional LAN lookup proxy (`tools/lookup_proxy`) adding airline, route, type,
+  registration and owner from adsbdb.com.
+- Feed parser reads `alt_baro` and `gs`; aircraft on the ground are hidden by
+  default (setup option).
+
+- Settings page on the home network (`http://cydradar.local/`), so options can
+  be changed without setup mode or retyping the Wi-Fi password.
+- Color themes: green, amber, blue, white, red (night).
+- Time zone setting with daylight-saving rules, no internet needed.
+- Aircraft colored by altitude (optional) and drawn in a shape that follows
+  the ADS-B emitter category.
+
+### Changed
+
+- Added 5 / 10 / 20 nm ranges ahead of 30 / 50 / 100 / 150; the default is now 10.
+- `tools/screenshot` renders a 10 nm demo scene showing the detail panel.
+
 ## [0.1.0] - 2026-12-17
 
 First public release.

@@ -12,19 +12,6 @@ radius — currently hardcoded as `CX=160, CY=120, RADIUS=108` in
 `radar_renderer.h` — and reworking the sweep, ring, and aircraft-projection
 geometry. A real refactor, not a setting.
 
-## Runtime web config page (mDNS)
-
-**Status:** requested (reference idea), not implemented.
-
-Reference project [micro-radar](https://github.com/AnthonySturdy/micro-radar)
-exposes a browser config page at `microradar.local` whenever the device is on
-Wi-Fi. That pattern could carry over: serve a small config page on the LAN
-(`cydradar.local` via mDNS) to adjust range, toggle display elements, and set an
-explicit manual center when needed — without re-flashing. Note micro-radar is a
-different board (ESP32-C3 + round GC9A01, no touch) and uses an internet backend
-(OpenSky), which this project deliberately avoids; it is reference for the web
-config idea only.
-
 ## Emergency squawk alert (MAYDAY) + optional sound
 
 **Status:** requested, not implemented.

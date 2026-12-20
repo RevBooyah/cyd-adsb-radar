@@ -1,6 +1,7 @@
 #include "radar_renderer.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -50,16 +51,19 @@ bool projected(radar::Geo center, radar::Geo position, unsigned range, Pixel& p)
   return inside(p);
 }
 
-// Dim every green pixel one RGB332 step (bits 4:2). Called periodically so the
+// Dim every pixel one RGB332 step per channel. Called periodically so the
 // beam leaves a trail that fades over successive frames — a true temporal
 // afterglow rather than a redrawn static gradient (which bands at 8-bit depth).
+// Red and blue fade too, so altitude-colored aircraft leave no residue.
 void decayGreen(TFT_eSprite& s) {
   uint8_t* p = static_cast<uint8_t*>(s.getPointer());
   if (!p) return;
   constexpr size_t pixels = 320u * 240u;
   for (size_t i = 0; i < pixels; ++i) {
-    const uint8_t g = p[i] & 0x1C;
-    if (g) p[i] = (p[i] & 0xE3) | (g - 0x04);
+    const uint8_t v = p[i];
+    if (!v) continue;
+    const uint8_t r = v & 0xE0, g = v & 0x1C, b = v & 0x03;
+    p[i] = static_cast<uint8_t>((r ? r - 0x20 : 0) | (g ? g - 0x04 : 0) | (b ? b - 1 : 0));
   }
 }
 
@@ -114,14 +118,75 @@ bool RadarRenderer::begin() {
   return ready_;
 }
 
+void RadarRenderer::setTheme(uint8_t theme, bool altitudeColors) {
+  theme_ = theme < radar::THEME_COUNT ? theme : 0;
+  altColors_ = altitudeColors;
+  const uint8_t* rgb = radar::THEME_RGB[theme_];
+  for (int v = 0; v < 256; ++v) {
+    // Green-only pixels are a brightness level of the theme color; anything
+    // with red or blue in it (an altitude color) is shown as it is.
+    const int level = v >> 2 & 7;
+    const bool own = v & 0xE3;
+    const int r = own ? (v >> 5) * 255 / 7 : rgb[0] * level / 7;
+    const int g = own ? level * 255 / 7 : rgb[1] * level / 7;
+    const int b = own ? (v & 3) * 85 : rgb[2] * level / 7;
+    const uint16_t c = static_cast<uint16_t>((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+    lut_[v] = static_cast<uint16_t>(c << 8 | c >> 8);
+  }
+}
+
+void RadarRenderer::setFooter(const char* value) {
+  std::snprintf(footer_,sizeof(footer_),"%s",value);
+}
+
+// Everything but altitude-colored aircraft is drawn in shades of green
+// (RGB332 bits 4:2 hold the level). The green theme goes to the panel as it
+// is; other themes map each pixel through lut_.
+void RadarRenderer::present() {
+  if (theme_ == 0) {
+    frame_.pushSprite(0,0);
+    return;
+  }
+  const uint8_t* pixel = static_cast<const uint8_t*>(frame_.getPointer());
+  uint16_t line[SCREEN_W];
+  tft_.startWrite();
+  tft_.setAddrWindow(0,0,SCREEN_W,SCREEN_H);
+  for (int y = 0; y < SCREEN_H; ++y) {
+    for (int x = 0; x < SCREEN_W; ++x) line[x] = lut_[*pixel++];
+    tft_.pushPixels(line,SCREEN_W);
+  }
+  tft_.endWrite();
+}
+
 void RadarRenderer::draw(const radar::Model& model, unsigned range,
                          uint32_t nowMs, bool wifiConnected, bool touchEnabled,
                          int utcOffsetMinutes, const wx::Weather* weather,
-                         bool weatherEnabled, bool metric, bool showRange) {
+                         bool weatherEnabled, bool metric, bool showRange,
+                         float detailNm, const radar::Detail* details,
+                         size_t detailCount) {
   if (!ready_) return;
-  if (range != 30 && range != 50 && range != 100 && range != 150) range = 30;
+  if (!radar::validRange(range)) range = 10;
   backdrop(frame_,range,nowMs);
-  panel(model.nowEpoch(nowMs),utcOffsetMinutes,range,weather,weatherEnabled,metric);
+  // Detail zone: a dotted ring, and the nearest aircraft inside it takes over
+  // the weather part of the panel.
+  const int ring = static_cast<int>(std::lround(detailNm * RADIUS / range));
+  if (ring > 2 && ring < RADIUS)
+    for (int degree = 0; degree < 360; degree += 6) {
+      const Pixel dot = polar(degree * (RADAR_PI/180),ring);
+      frame_.drawPixel(dot.x,dot.y,LABEL);
+    }
+  float focusNm = 0;
+  const int focus = radar::nearestWithin(model,detailNm,&focusNm);
+  panel(model.nowEpoch(nowMs),utcOffsetMinutes,range,weather,weatherEnabled,metric,
+        focus < 0);
+  if (focus >= 0) {
+    const radar::Observation& plane = model.aircraft[focus].current;
+    const radar::Detail* known = nullptr;
+    for (size_t i = 0; i < detailCount; ++i)
+      if (!std::strcmp(details[i].hex,plane.hex) &&
+          !std::strcmp(details[i].callsign,plane.callsign)) known = &details[i];
+    detail(plane,focusNm,known,metric);
+  }
   const char* status = !wifiConnected ? "CONNECTING" :
       (!model.hasCenter ? "NO CENTER" : (!model.feedFresh(nowMs) ? "NO FEED" : "LIVE"));
   text(frame_,status,315,5,model.feedFresh(nowMs) && wifiConnected ? LABEL : DIM,TR_DATUM);
@@ -174,16 +239,31 @@ void RadarRenderer::draw(const radar::Model& model, unsigned range,
       if (!visible[i]) continue;
       const radar::Observation& aircraft = model.aircraft[i].current;
       const Pixel p = targets[i];
-      Pixel outline[4];
+      // RGB332 color as the 565 value the 8-bit sprite maps back to it.
+      uint16_t color = TARGET;
+      if (altColors_ && aircraft.hasAlt) {
+        const uint8_t c = altitudeColor(aircraft.altFt);
+        color = static_cast<uint16_t>((c & 0xE0) << 8 | (c & 0x1C) << 6 | (c & 0x03) << 3);
+      }
       if (aircraft.hasTrack && std::isfinite(aircraft.track)) {
-        arrowOutline(p,aircraft.track,outline);
+        const Glyph glyph = glyphFor(aircraft.shape);
+        for (int i2 = 0; i2 < glyph.count; ++i2) {
+          const Seg& seg = glyph.segs[i2];
+          scopeLine(frame_,rotated(p,seg.l1,seg.f1,aircraft.track),
+                    rotated(p,seg.l2,seg.f2,aircraft.track),color);
+        }
       } else {
         // Unknown heading is an unambiguous diamond, never a north arrow.
-        outline[0] = {p.x,p.y-3}; outline[1] = {p.x+3,p.y};
-        outline[2] = {p.x,p.y+3}; outline[3] = {p.x-3,p.y};
+        const Pixel outline[4] = {{p.x,p.y-3},{p.x+3,p.y},{p.x,p.y+3},{p.x-3,p.y}};
+        for (int edge = 0; edge < 4; ++edge)
+          scopeLine(frame_,outline[edge],outline[(edge+1)%4],color);
       }
-      for (int edge = 0; edge < 4; ++edge)
-        scopeLine(frame_,outline[edge],outline[(edge+1)%4],TARGET);
+      if (static_cast<int>(i) == focus)  // bracket the aircraft the panel describes
+        for (int degree = 0; degree < 360; degree += 15) {
+          const Pixel dot = {p.x + static_cast<int>(std::lround(11*std::sin(degree*(RADAR_PI/180)))),
+                             p.y - static_cast<int>(std::lround(11*std::cos(degree*(RADAR_PI/180))))};
+          if (inside(dot)) frame_.drawPixel(dot.x,dot.y,TARGET);
+        }
     }
 
     for (size_t i = 0; i < radar::MAX_AIRCRAFT; ++i) {
@@ -218,14 +298,14 @@ void RadarRenderer::draw(const radar::Model& model, unsigned range,
     std::snprintf(buf,sizeof(buf),"%u NM",range);
     text(frame_,buf,CX,CY+20,TARGET,TC_DATUM,4);
   }
-  frame_.pushSprite(0,0);
+  present();
 }
 
 // Left strip: large local time, date, then weather. Cleared every frame
 // because the afterglow decay only dims green and would leave ghosts.
 void RadarRenderer::panel(double epoch, int utcOffsetMinutes, unsigned range,
                           const wx::Weather* weather, bool weatherEnabled,
-                          bool metric) {
+                          bool metric, bool showWeather) {
   constexpr int MID = PANEL_W / 2;
   frame_.fillRect(0,0,PANEL_W,SCREEN_H,BLACK);
 
@@ -249,8 +329,9 @@ void RadarRenderer::panel(double epoch, int utcOffsetMinutes, unsigned range,
   char buf[24];
   std::snprintf(buf,sizeof(buf),"%u NM",range);
   text(frame_,buf,5,218,LABEL);
+  text(frame_,footer_,5,230,DIM);
 
-  if (!weatherEnabled) return;
+  if (!weatherEnabled || !showWeather) return;
   frame_.drawFastHLine(10,62,PANEL_W-20,GRID);
   if (!weather) {  // never fetched, or too old to show as current
     text(frame_,"NO WX",MID,74,DIM,TC_DATUM,2);
@@ -277,6 +358,49 @@ void RadarRenderer::panel(double epoch, int utcOffsetMinutes, unsigned range,
   text(frame_,buf,MID,140,LABEL,TC_DATUM,2);
 }
 
+// Replaces the weather while an aircraft is inside the detail ring. Live
+// values come from the feed; airline, route and type from the lookup proxy.
+void RadarRenderer::detail(const radar::Observation& plane, float distanceNm,
+                           const radar::Detail* known, bool metric) {
+  constexpr int MID = PANEL_W / 2, WIDTH = PANEL_W - 4;
+  frame_.drawFastHLine(10,62,PANEL_W-20,GRID);
+  // Centered, in font 4 when it fits (and big is asked), else font 2, cut to width.
+  auto line = [&](const char* value, int y, uint16_t color, bool big = false) {
+    char fit[28];
+    std::snprintf(fit,sizeof(fit),"%s",value);
+    const uint8_t font = big && frame_.textWidth(fit,4) <= WIDTH ? 4 : 2;
+    for (size_t n = std::strlen(fit); n && frame_.textWidth(fit,font) > WIDTH;) fit[--n] = 0;
+    text(frame_,fit,MID,y,color,TC_DATUM,font);
+  };
+  char buf[28], label[9];
+  cleanLabel(plane.callsign,label);
+  line(label[0] ? label : plane.hex,68,TARGET,true);
+  if (known) {
+    line(known->airline[0] ? known->airline : known->owner,96,LABEL);
+    if (known->origin[0] && known->dest[0]) {
+      std::snprintf(buf,sizeof(buf),"%s > %s",known->origin,known->dest);
+      line(buf,114,TARGET);
+    }
+    std::snprintf(buf,sizeof(buf),"%s%s%s",known->type,
+                  known->type[0] && known->reg[0] ? " " : "",known->reg);
+    line(buf,132,LABEL);
+  }
+  if (plane.hasAlt) {
+    if (plane.altFt >= 1000 || plane.altFt <= -1000)
+      std::snprintf(buf,sizeof(buf),"%ld,%03ld ft",static_cast<long>(plane.altFt/1000),
+                    std::labs(static_cast<long>(plane.altFt%1000)));
+    else std::snprintf(buf,sizeof(buf),"%ld ft",static_cast<long>(plane.altFt));
+    line(buf,152,LABEL);
+  }
+  if (plane.hasGs) {
+    std::snprintf(buf,sizeof(buf),"%ld kt",std::lround(plane.gs));
+    line(buf,170,LABEL);
+  }
+  std::snprintf(buf,sizeof(buf),"%.1f %s",distanceNm * (metric ? 1.852f : 1.15078f),
+                metric ? "km" : "mi");
+  line(buf,188,LABEL);
+}
+
 void RadarRenderer::message(const char* title, const char* line1,
                             const char* line2, const char* line3) {
   // Allocation failure is still legible on the physical TFT, with no
@@ -298,5 +422,5 @@ void RadarRenderer::message(const char* title, const char* line1,
   text(frame_,line1 ? line1 : "",SCREEN_W/2,109,LABEL,TC_DATUM);
   text(frame_,line2 ? line2 : "",SCREEN_W/2,125,DIM,TC_DATUM);
   text(frame_,line3 ? line3 : "",SCREEN_W/2,141,DIM,TC_DATUM);
-  frame_.pushSprite(0,0);
+  present();
 }

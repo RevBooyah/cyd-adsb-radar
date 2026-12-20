@@ -13,15 +13,20 @@ struct Observation {
     double lat = 0, lon = 0, positionEpoch = 0;
     float track = 0;
     bool hasTrack = false;
+    long altFt = 0;
+    bool hasAlt = false, onGround = false;
+    float gs = 0;
+    bool hasGs = false;
+    char category[3] = {};
 };
 // aircraft.json exceeds 100 KB on busy receivers, so it is parsed straight from
-// the stream keeping only the fields used here. 32 KB holds 200+ aircraft.
+// the stream keeping only the fields used here. 32 KB holds 130+ aircraft.
 constexpr size_t SNAPSHOT_DOC_BYTES = 32768;
 constexpr size_t FILTER_DOC_BYTES =
-    JSON_OBJECT_SIZE(2) + JSON_ARRAY_SIZE(1) + JSON_OBJECT_SIZE(6);
+    JSON_OBJECT_SIZE(2) + JSON_ARRAY_SIZE(1) + JSON_OBJECT_SIZE(9);
 inline void snapshotFilter(JsonDocument& filter) {
     filter["now"] = true;
-    for (const char* key : {"hex", "flight", "lat", "lon", "track", "seen_pos"})
+    for (const char* key : {"hex", "flight", "lat", "lon", "track", "seen_pos", "alt_baro", "gs", "category"})
         filter["aircraft"][0][key] = true;
 }
 // Running out of document space still leaves the aircraft that did fit.
@@ -56,7 +61,31 @@ inline bool parseObservation(JsonObjectConst obj, double epoch, Observation& out
     out.positionEpoch = epoch - age;
     out.track = obj["track"] | 0.0f;
     out.hasTrack = obj["track"].is<double>() && std::isfinite(out.track) && out.track >= 0 && out.track < 360;
+    // alt_baro is a number of feet, or the string "ground".
+    out.onGround = obj["alt_baro"].is<const char*>();
+    const double alt = obj["alt_baro"] | NAN;
+    out.hasAlt = obj["alt_baro"].is<double>() && alt > -2000 && alt < 100000;
+    if (out.hasAlt) out.altFt = std::lround(alt);
+    out.gs = obj["gs"] | 0.0f;
+    out.hasGs = obj["gs"].is<double>() && out.gs >= 0 && out.gs < 5000;
+    std::snprintf(out.category, sizeof(out.category), "%.2s", obj["category"] | "");
     return true;
+}
+// Lookup proxy reply: a flat object of short strings, any of them absent.
+template <typename D>
+inline void parseDetail(JsonObjectConst obj, D& out) {
+    auto copy = [&](const char* key, char* dst, size_t cap) {
+        const char* v = obj[key] | "";
+        size_t n = 0;
+        for (; v[n] && n + 1 < cap; ++n) dst[n] = v[n] >= 32 && v[n] < 127 ? v[n] : '?';
+        dst[n] = 0;
+    };
+    copy("airline", out.airline, sizeof(out.airline));
+    copy("origin", out.origin, sizeof(out.origin));
+    copy("dest", out.dest, sizeof(out.dest));
+    copy("type", out.type, sizeof(out.type));
+    copy("reg", out.reg, sizeof(out.reg));
+    copy("owner", out.owner, sizeof(out.owner));
 }
 }
 #endif

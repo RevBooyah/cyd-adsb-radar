@@ -14,9 +14,9 @@ constexpr int EMIT_EVERY = 3;         // 10 fps output keeps the GIF small
 
 struct Demo { const char* callsign; float east, north, track, knots; };  // nmi at WARMUP_S
 const Demo DEMO[] = {
-    {"DEMO101", -17, 12, 72, 430},  {"DEMO202", 14, 17, 205, 390},
-    {"DEMO303", 8, -9, 318, 250},   {"DEMO404", -11, -15, 25, 310},
-    {"N0DEMO", -5, 5, 140, 105},    {"DEMO505", 22, -3, 265, 440},
+    {"DEMO101", -5.7f, 4, 72, 430},  {"DEMO202", 4.7f, 5.7f, 205, 390},
+    {"DEMO303", 2.7f, -3, 318, 250}, {"DEMO404", -3.7f, -5, 25, 310},
+    {"N0DEMO", -1.2f, 1.2f, 140, 105}, {"DEMO505", 7.3f, -1, 265, 440},
 };
 
 void feed(radar::Model& model, int second) {
@@ -31,6 +31,11 @@ void feed(radar::Model& model, int second) {
     obs[i].pos.lon = (DEMO[i].east + std::sin(a) * moved) / 60;
     obs[i].track = DEMO[i].track;
     obs[i].hasTrack = true;
+    static const int ALT[] = {36000, 24000, 4500, 12000, 7500, 41000};
+    static const uint8_t SHAPE[] = {radar::SHAPE_HEAVY, radar::SHAPE_AIRLINER, radar::SHAPE_ROTOR,
+                                    radar::SHAPE_AIRLINER, radar::SHAPE_LIGHT, radar::SHAPE_UNKNOWN};
+    obs[i].altFt = ALT[i]; obs[i].hasAlt = true; obs[i].shape = SHAPE[i];
+    obs[i].gs = DEMO[i].knots; obs[i].hasGs = true;
     obs[i].positionEpoch = START + second;
   }
   model.update(obs, N, START + second, second * 1000);
@@ -48,11 +53,17 @@ int main() {
   weather.temp = 72; weather.hi = 78; weather.lo = 59;
   weather.code = 2; weather.windSpeed = 8; weather.windDir = 225;
 
+  radar::Detail known;
+  std::strcpy(known.hex, "000005"); std::strcpy(known.callsign, "N0DEMO");
+  std::strcpy(known.owner, "Demo Flying Club"); std::strcpy(known.type, "C172");
+  std::strcpy(known.reg, "N0DEMO");
+
   const int warmup = WARMUP_S * FPS;
   const int frames = radar_visual::SWEEP_PERIOD_MS * FPS / 1000;
   for (int i = 0; i < warmup + frames; ++i) {
     if (i % FPS == 0) feed(model, i / FPS);
-    renderer.draw(model, 30, i * 1000 / FPS, true, true, 0, &weather, true, false, false);
+    renderer.draw(model, 10, i * 1000 / FPS, true, true, 0, &weather, true, false, false,
+                  3 * 0.868976f, &known, 1);
     if (i < warmup || i % EMIT_EVERY) continue;
     for (uint8_t p : TFT_eSprite::pushed()) {
       const unsigned char rgb[3] = {static_cast<unsigned char>((p >> 5) * 255 / 7),

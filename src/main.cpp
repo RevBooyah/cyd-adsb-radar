@@ -26,6 +26,13 @@ static uint32_t weatherMs = 0;
 static const uint32_t WX_PERIOD_MS = 15UL * 60UL * 1000UL;
 static const uint32_t WX_RETRY_MS = 2UL * 60UL * 1000UL;
 static const uint32_t WX_MAX_AGE_MS = 60UL * 60UL * 1000UL;  // older is not shown
+// Recent lookup results, guarded by modelMutex. A ring, so two aircraft
+// trading places as "nearest" do not cause a lookup each time.
+static radar::Detail details[6];
+static size_t detailNext = 0;
+static const float NM_PER_MILE = 0.868976f;
+static const uint32_t LOOKUP_RETRY_MS = 30000;
+static volatile bool wxReset = false;  // settings changed: refetch weather now
 
 // CYD touch SPI: CLK 25, MOSI 32, MISO 39, CS 33 (separate from the display bus).
 static XPT2046_Bitbang touch(32, 39, 25, 33);
@@ -55,6 +62,11 @@ static void pollTouch(uint32_t now) {
   if (tap.update(touch.getTouch().zRaw > 0)) cycleRange(now);
 }
 
+static void applyZone() {
+  setenv("TZ", radar::ZONES[settings.zone].tz, 1);
+  tzset();
+}
+
 static void enterProvisioning() {
   if (netTaskHandle) vTaskSuspend(netTaskHandle);
   renderer.message("SETUP", "Join Wi-Fi:", "CYD-Radar-Setup", "then open a browser");
@@ -72,6 +84,8 @@ static void networkTask(void*) {
   bool wxTried = false;
   bool feedTried = false, feedOk = false;
   uint32_t lastWxTry = 0, wxWait = 0;
+  bool lookupFailed = false;
+  uint32_t lookupFailMs = 0;
   for (;;) {
     if (WiFi.status() != WL_CONNECTED) {
       WiFi.reconnect();
@@ -95,7 +109,8 @@ static void networkTask(void*) {
       }
     }
 
-    radar::FetchResult fr = radar::fetchAircraft(settings.feedUrl, centerDone ? &center : nullptr);
+    radar::FetchResult fr = radar::fetchAircraft(settings.feedUrl, centerDone ? &center : nullptr,
+                                               settings.hideGround);
     if (!feedTried || fr.ok != feedOk) {  // log changes only, not every poll
       feedTried = true;
       feedOk = fr.ok;
@@ -110,7 +125,46 @@ static void networkTask(void*) {
       }
     }
 
+    // Look up the nearest aircraft inside the detail ring, once per aircraft.
+    if (settings.lookupUrl[0] && settings.detailMiles > 0 &&
+        (!lookupFailed || millis() - lookupFailMs >= LOOKUP_RETRY_MS)) {
+      char hex[9] = {}, callsign[9] = {};
+      if (xSemaphoreTake(modelMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        const int i = radar::nearestWithin(model, settings.detailMiles * NM_PER_MILE);
+        if (i >= 0) {
+          const radar::Observation& o = model.aircraft[i].current;
+          bool known = false;
+          for (const radar::Detail& d : details)
+            known |= !strcmp(d.hex, o.hex) && !strcmp(d.callsign, o.callsign);
+          if (!known) {
+            strcpy(hex, o.hex);
+            strcpy(callsign, o.callsign);
+          }
+        }
+        xSemaphoreGive(modelMutex);
+      }
+      if (hex[0]) {
+        radar::Detail d;
+        lookupFailed = !radar::fetchDetail(settings.lookupUrl, hex, callsign, d);
+        lookupFailMs = millis();
+        Serial.printf("lookup %s %s: %s\n", hex, callsign, lookupFailed ? "failed" : "ok");
+        if (!lookupFailed && xSemaphoreTake(modelMutex, portMAX_DELAY) == pdTRUE) {
+          details[detailNext] = d;
+          detailNext = (detailNext + 1) % (sizeof(details) / sizeof(details[0]));
+          xSemaphoreGive(modelMutex);
+        }
+      }
+    }
+
     // Weather uses the receiver location, so it waits for receiver.json.
+    if (wxReset) {  // units may have changed: drop the old reading
+      wxReset = false;
+      wxTried = false;
+      if (xSemaphoreTake(modelMutex, portMAX_DELAY) == pdTRUE) {
+        haveWeather = false;
+        xSemaphoreGive(modelMutex);
+      }
+    }
     if (settings.weatherEnabled && centerDone &&
         (!wxTried || millis() - lastWxTry >= wxWait)) {
       wxTried = true;
@@ -138,6 +192,7 @@ void setup() {
 
   radar::loadSettings(settings);  // load first so rotation applies to display init
   Serial.println(settings.weatherEnabled ? F("weather: enabled") : F("weather: disabled"));
+  applyZone();
 
   // tft.init() drives the backlight (TFT_BL / TFT_BACKLIGHT_ON) and configures
   // the panel. Landscape 320x240; flip180 uses rotation 3 (180 degrees).
@@ -145,6 +200,7 @@ void setup() {
   tft.setRotation(settings.flip180 ? 3 : 1);
   tft.fillScreen(TFT_BLACK);
   renderer.begin();
+  renderer.setTheme(settings.theme, settings.altColors);
 
   pinMode(BOOT_PIN, INPUT_PULLUP);
 
@@ -191,21 +247,47 @@ void loop() {
     radar::saveSettings(settings);
   }
 
+  // Settings page on the home network, started once Wi-Fi is up.
+  static bool webUp = false;
+  if (!webUp && WiFi.status() == WL_CONNECTED) {
+    webUp = true;
+    radar::beginConfigServer(settings);
+    renderer.setFooter(WiFi.localIP().toString().c_str());
+    Serial.print(F("settings page: http://"));
+    Serial.println(WiFi.localIP());
+  }
+  if (webUp) switch (radar::pollConfigServer()) {
+    case radar::ConfigChange::Restart:
+      delay(300);  // let the reply go out
+      ESP.restart();
+      break;
+    case radar::ConfigChange::Applied:
+      renderer.setTheme(settings.theme, settings.altColors);
+      applyZone();
+      wxReset = true;
+      break;
+    case radar::ConfigChange::None:
+      break;
+  }
+
   static uint32_t lastDraw = 0;
   if (now - lastDraw >= FRAME_MS) {
     lastDraw = now;
     if (settings.touchEnabled) pollTouch(now);
     const bool wifiOk = WiFi.status() == WL_CONNECTED;
     if (modelMutex && xSemaphoreTake(modelMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-      // The weather data's offset follows daylight saving; the configured
-      // fixed offset is the fallback until the first weather fetch.
-      const int offset = haveWeather ? weather.utcOffsetSeconds / 60
-                                     : settings.utcOffsetMinutes;
+      // A chosen time zone wins. Otherwise the weather data's offset (which
+      // follows daylight saving), or the fixed offset until weather arrives.
+      const int offset = settings.zone ? radar::localOffsetMinutes(model.nowEpoch(now))
+                         : haveWeather ? weather.utcOffsetSeconds / 60
+                                       : settings.utcOffsetMinutes;
       const bool wxCurrent = haveWeather && now - weatherMs < WX_MAX_AGE_MS;
       renderer.draw(model, settings.range, now, wifiOk, settings.touchEnabled,
                     offset, wxCurrent ? &weather : nullptr,
                     settings.weatherEnabled, settings.metricUnits,
-                    rangeChanged && now - rangeChangedMs < RANGE_SHOW_MS);
+                    rangeChanged && now - rangeChangedMs < RANGE_SHOW_MS,
+                    settings.detailMiles * NM_PER_MILE, details,
+                    sizeof(details) / sizeof(details[0]));
       xSemaphoreGive(modelMutex);
     }
   }

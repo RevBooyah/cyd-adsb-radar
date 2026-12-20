@@ -28,8 +28,7 @@ Added on top of upstream v0.1.0:
 
 Tested on a 2.8" ESP32-2432S028 with two USB ports and an ILI9341 panel, fed by
 a PiAware (SkyAware 11.1) receiver. See [What has been tested](#what-has-been-tested)
-for the parts that have not been run on hardware or against the live lookup
-service.
+for the parts that have not been run on hardware.
 
 ## Screens
 
@@ -105,6 +104,16 @@ Upstream tested the first one; this fork was tested with PiAware, where
 `http://<host>/skyaware/data/aircraft.json` also works. The others use the same
 file format; their URLs come from each project's documentation or web server
 configuration. With Docker, use whichever host port you mapped.
+
+**Starting from nothing with PiAware.** FlightAware's
+[PiAware build guide](https://www.flightaware.com/adsb/piaware/build) covers it:
+write their SD card image, boot a Raspberry Pi with an RTL-SDR dongle and a
+1090 MHz antenna attached, and claim the receiver on your FlightAware account.
+Its local map (SkyAware) is then at `http://<pi address>/skyaware/`, and the
+aircraft file this project reads is at
+`http://<pi address>/skyaware/data/aircraft.json`. With PiAware the receiver
+location normally comes from the site location set on your FlightAware stats
+page, so set it there.
 
 Open the URL in a browser before going further. You should see text containing
 `"aircraft"`. Then change `aircraft.json` to `receiver.json` and check that `lat`
@@ -213,22 +222,67 @@ proxy on your LAN, `tools/lookup_proxy/lookup_proxy.py`. It needs only Python 3,
 asks [adsbdb.com](https://www.adsbdb.com) (free, no key) and caches the answers.
 Each aircraft is looked up once, when it first enters the ring.
 
-Install on the receiver (a Pi running PiAware works):
+### Setting up the lookup proxy
 
-```
-sudo mkdir -p /opt/cyd-radar
-sudo cp tools/lookup_proxy/lookup_proxy.py /opt/cyd-radar/
-sudo cp tools/lookup_proxy/cyd-radar-lookup.service /etc/systemd/system/
-sudo systemctl enable --now cyd-radar-lookup
-curl "http://localhost:8091/lookup?hex=a1b2c3&cs=SWA1407"
-```
+It runs on any always-on Linux box on your network with Python 3 and systemd;
+the Pi running PiAware is the obvious place. It does not touch the receiver
+software. It listens on port 8091 and runs as an unprivileged user.
 
-The proxy has been tested against a stand-in for adsbdb that returns its
-documented format, **not yet against the live service**.
+1. Copy the two files to the Pi, from this repository on your computer:
 
-Routes are matched by callsign, so they are occasionally stale or missing.
-General-aviation aircraft have no route; the panel shows the registered owner.
-The proxy sends the aircraft's hex code and callsign to adsbdb.com, nothing else.
+   ```
+   scp tools/lookup_proxy/lookup_proxy.py tools/lookup_proxy/cyd-radar-lookup.service pi@<pi address>:/tmp/
+   ```
+
+2. On the Pi, install and start it:
+
+   ```
+   sudo install -d /opt/cyd-radar
+   sudo install -m 644 /tmp/lookup_proxy.py /opt/cyd-radar/
+   sudo install -m 644 /tmp/cyd-radar-lookup.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now cyd-radar-lookup
+   ```
+
+3. Check it, still on the Pi. You should get a line of JSON with a type and
+   registration (use a hex code and callsign from your own map):
+
+   ```
+   curl "http://localhost:8091/lookup?hex=a2b196&cs=UAL2818"
+   ```
+
+4. On the board's [settings page](#settings-page), set **Lookup proxy URL** to
+   `http://<pi address>:8091` and save. The board restarts.
+
+`sudo journalctl -u cyd-radar-lookup -f` shows each request as the board makes
+it. To remove it: `sudo systemctl disable --now cyd-radar-lookup`, then delete
+the service file and `/opt/cyd-radar`. The port and upstream address can be
+changed by adding `Environment=LOOKUP_PORT=...` or
+`Environment=LOOKUP_UPSTREAM=...` to the `[Service]` section of the service file.
+
+### What to expect from the data
+
+Type, registration and owner come from the airframe's hex code, so they do
+not depend on which flight it is operating. **Routes are matched by callsign
+and can be stale**: in a first test, both airline flights checked overhead in
+New Mexico came back with routes nowhere near it. General-aviation aircraft have no route; the panel shows the
+registered owner. The proxy sends the aircraft's hex code and callsign to
+adsbdb.com, nothing else.
+
+### Using another data source
+
+The proxy is the place to swap in a different lookup service, including one
+that needs a key or token, such as FlightAware AeroAPI, which returns the
+flight actually in the air. Only `upstream()` and `lookup()` in
+`lookup_proxy.py` need to change, as long as the reply keeps the same six keys
+(`airline`, `origin`, `dest`, `type`, `reg`, `owner`). The key stays on the Pi
+and never goes near the board, and the cache keeps a metered service's request
+count low: one lookup per aircraft entering the ring.
+
+The same approach would work for the aircraft feed itself. The board reads any
+plain-HTTP address that serves `aircraft.json` and `receiver.json` in
+dump1090's format, so a small adapter on your network could present a public
+ADS-B API (with its key) in that shape. That adapter is not included here.
 
 ## Controls
 
@@ -303,8 +357,8 @@ PiAware / SkyAware 11.1:
 | All five color themes | Work |
 | Time zone | US Mountain checked on the board; rules covered by a host test |
 | `cyd-st7789` build | Compiles; **not tested on an ST7789 board with this fork's changes** |
-| Lookup proxy | Tested against a stand-in for adsbdb; **not against the live service** |
-| Airline and route lines in the panel | Rendered on the host only; **not seen on hardware** |
+| Lookup proxy | Runs on the PiAware Pi (Raspberry Pi OS, Python 3.13) against live adsbdb; the board's lookups reach it |
+| Airline and route lines in the panel | Rendered on the host; **not yet confirmed on the board's screen** |
 | Weather with this fork's changes | **Not re-tested** |
 | Busy feeds | Host test parses 130 aircraft in the 32 KB budget; more than fit are dropped, nearest kept. **Not tested on hardware** |
 

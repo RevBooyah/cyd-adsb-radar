@@ -7,12 +7,15 @@ and gets back a small flat JSON object (any key may be absent):
     {"airline","origin","dest","type","reg","owner"}
 
 Aircraft come from adsbdb.com, then hexdb.io for the ones adsbdb does not know.
-Routes come from the same two, and one is only passed on if it could
-plausibly fly past the receiver; a stale route is dropped, not shown. With
+Routes come from Virtual Radar Server's standing data, then adsbdb, then
+hexdb.io, and one is only passed on if it could plausibly fly past the
+receiver; a stale route is dropped, not shown. With
 AEROAPI_KEY set, FlightAware AeroAPI is asked first for the flight actually in
 the air (metered: one request per airline flight entering the ring).
 Standard library only.
 """
+import csv
+import io
 import json
 import math
 import os
@@ -26,6 +29,8 @@ from urllib.parse import parse_qs, urlparse
 PORT = int(os.environ.get("LOOKUP_PORT", "8091"))
 ADSBDB = os.environ.get("LOOKUP_UPSTREAM", "https://api.adsbdb.com/v0")
 HEXDB = os.environ.get("LOOKUP_HEXDB", "https://hexdb.io/api/v2")
+VRS = os.environ.get("LOOKUP_VRS",
+                     "https://raw.githubusercontent.com/vradarserver/standing-data/main")
 AEROAPI = os.environ.get("LOOKUP_AEROAPI", "https://aeroapi.flightaware.com/aeroapi")
 AEROAPI_KEY = os.environ.get("AEROAPI_KEY", "")
 # Where this receiver is, for the route check: LOOKUP_LAT/LOOKUP_LON, or the
@@ -46,11 +51,19 @@ AIRLINE_FLIGHT = re.compile(r"^[A-Z]{3}\d")  # ICAO airline code, then a number
 # Trimmed so the name fits the 98-pixel panel: "Southwest Airlines" -> "Southwest".
 NOISE = re.compile(r"\b(air ?lines?|airways|co\.?|inc\.?|llc|ltd\.?|corp(oration)?\.?)\s*$", re.I)
 
-cache = {}  # url -> (expires, parsed JSON or None)
+cache = {}  # url -> (expires, parsed reply or None)
 
 
-def fetch(url, ttl, headers=None):
-    """Returns the parsed JSON at url, or None if unknown or unreachable."""
+def rows(key):
+    """Parser for a CSV reply: a dict of its rows by the column named key."""
+    def parse(reply):
+        text = io.TextIOWrapper(reply, encoding="utf-8-sig", newline="")
+        return {row[key]: row for row in csv.DictReader(text) if row.get(key)}
+    return parse
+
+
+def fetch(url, ttl, headers=None, parse=json.load):
+    """Returns the parsed reply from url, or None if unknown or unreachable."""
     hit = cache.get(url)
     if hit and hit[0] > time.time():
         return hit[1]
@@ -59,11 +72,11 @@ def fetch(url, ttl, headers=None):
         req = urllib.request.Request(url, headers={"User-Agent": "cyd-radar-lookup/2",
                                                    **(headers or {})})
         with urllib.request.urlopen(req, timeout=6) as r:
-            value, keep = json.load(r), ttl
+            value, keep = parse(r), ttl
     except urllib.error.HTTPError as e:
         if e.code != 404:  # 404 is "unknown"; anything else, retry soon
             keep = 60
-    except (OSError, ValueError):
+    except (OSError, ValueError, csv.Error):
         keep = 60
     if len(cache) >= MAX_CACHE:
         cache.clear()
@@ -143,6 +156,26 @@ def airport(a, code, lat, lon):
     return a.get(code) or "", place
 
 
+def vrs_route(callsign, here):
+    """Virtual Radar Server standing data: one file of routes per airline, one
+    of airports per two-letter prefix. A route can have several legs
+    (KPDX-KSFO-KABQ); the first leg that passes the receiver is the answer."""
+    codes = (fetch(f"{VRS}/routes/schema-01/{callsign[0]}/{callsign[:3]}-all.csv",
+                   86400, parse=rows("Callsign")) or {}).get(callsign, {}).get("AirportCodes", "")
+    stops = []
+    for code in codes.split("-"):
+        a = (fetch(f"{VRS}/airports/schema-01/{code[:1]}/{code[:2]}.csv", 30 * 86400,
+                   parse=rows("Code")) or {}).get(code) if len(code) >= 2 else None
+        try:
+            stops.append((a.get("IATA") or code, (float(a["Latitude"]), float(a["Longitude"]))))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            stops.append(None)  # unknown airport: its legs cannot be checked
+    for a, b in zip(stops, stops[1:]):
+        if a and b and (not here or plausible(a[1], b[1], here)):
+            return {"airline": "", "origin": a[0], "dest": b[0]}
+    return {}
+
+
 def route(callsign, here):
     """airline, origin and dest for a callsign, or {} if none is believable."""
     if AEROAPI_KEY and AIRLINE_FLIGHT.match(callsign):
@@ -153,6 +186,10 @@ def route(callsign, here):
                 return {"airline": "",
                         "origin": (f.get("origin") or {}).get("code_iata") or "",
                         "dest": (f.get("destination") or {}).get("code_iata") or ""}
+    if AIRLINE_FLIGHT.match(callsign):
+        found = vrs_route(callsign, here)
+        if found:
+            return found
     r = (fetch(f"{ADSBDB}/callsign/{callsign}", ROUTE_TTL) or {}).get("response")
     r = r.get("flightroute") if isinstance(r, dict) else None
     if r:

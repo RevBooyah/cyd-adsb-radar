@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Lookup proxy: hexdb.io as a second source, routes checked against the
   receiver's location and dropped when implausible, airline name taken from the
   airframe's operator when it matches the callsign, optional AeroAPI key.
+- Lookup proxy: Virtual Radar Server standing data as the first route source,
+  including multi-leg routes.
 - Aircraft colored by altitude (optional) and drawn in a shape that follows
   the ADS-B emitter category.
 

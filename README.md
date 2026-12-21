@@ -271,8 +271,11 @@ changed by adding `Environment=LOOKUP_PORT=...` or
   nowhere near it. So the proxy checks each route against the receiver's
   location: it is shown only if the great circle between the two airports
   passes within 100 nm of the receiver (or 15% of the route's length, if more).
-  If adsbdb's route fails, hexdb.io's is tried; if both fail, no route is shown
-  rather than a wrong one. A route that passes this check can still be wrong.
+  Three sources are tried in turn: Virtual Radar Server's
+  [standing data](https://github.com/vradarserver/standing-data) (which lists
+  multi-leg routes; the leg that passes the receiver is shown), then adsbdb,
+  then hexdb.io. If none has a believable route, none is shown rather than a
+  wrong one. A route that passes this check can still be wrong.
 - **Airline name** is the airframe's operator when its code matches the
   callsign, otherwise the callsign's airline, otherwise the owner.
 - General-aviation aircraft have no route; the panel shows the owner.
@@ -281,7 +284,8 @@ The proxy finds the receiver's location from the receiver's own
 `receiver.json` on the same machine. If it runs elsewhere, set
 `LOOKUP_LAT` and `LOOKUP_LON`, or `LOOKUP_RECEIVER` to that file's address.
 It sends each aircraft's hex code and callsign to adsbdb.com and hexdb.io,
-nothing else.
+nothing else. For the standing data it downloads one file per airline from
+GitHub, which reveals the airline but not the flight.
 
 ### The flight actually in the air (FlightAware AeroAPI)
 
@@ -414,8 +418,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for tests and project scope, and
 
 - [aerocraftlabs/CYD-1090-plotter](https://github.com/aerocraftlabs/CYD-1090-plotter),
   the project this is forked from.
-- [adsbdb](https://www.adsbdb.com) and [hexdb.io](https://hexdb.io) for aircraft
-  and route data.
+- [adsbdb](https://www.adsbdb.com), [hexdb.io](https://hexdb.io) and Virtual
+  Radar Server's [standing data](https://github.com/vradarserver/standing-data)
+  for aircraft and route data.
 - [Open-Meteo](https://open-meteo.com/) for weather.
 - TFT_eSPI, ArduinoJson and XPT2046_Bitbang_Slim.
 

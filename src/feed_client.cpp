@@ -18,9 +18,14 @@ const int MAX_RECEIVER_BODY = 2048;
 const int MAX_WEATHER_BODY = 4096;
 const int MAX_DETAIL_BODY = 1024;
 
-// Caps both bytes and total time, for servers that send no Content-Length.
+const uint32_t STALL_MS = 3000;  // longest wait for the next byte
+
+// Caps bytes, total time and the wait for each byte, for servers that send no
+// Content-Length. It waits with delay(), not Stream::readBytes(): that one
+// spins without yielding, and a stalled or cut-off download then starved the
+// idle task on this core until the task watchdog restarted the board.
 struct BoundedReader {
-  Stream& in;
+  WiFiClient& in;
   size_t left;
   uint32_t start;
   int read() {
@@ -28,9 +33,24 @@ struct BoundedReader {
     return readBytes(&c, 1) == 1 ? static_cast<unsigned char>(c) : -1;
   }
   size_t readBytes(char* out, size_t n) {
-    if (n > left || millis() - start > MAX_BODY_MS) return 0;
-    const size_t got = in.readBytes(out, n);
-    left -= got;
+    size_t got = 0;
+    uint32_t lastData = millis();
+    while (got < n && left > 0) {
+      const int ready = in.available();
+      if (ready > 0) {
+        const int k = in.read(reinterpret_cast<uint8_t*>(out) + got,
+                              std::min({n - got, static_cast<size_t>(ready), left}));
+        if (k <= 0) break;
+        got += k;
+        left -= k;
+        lastData = millis();
+        continue;
+      }
+      // Nothing buffered: stop at the end of the body or on a timeout.
+      if (!in.connected() || millis() - start > MAX_BODY_MS || millis() - lastData > STALL_MS)
+        break;
+      delay(2);
+    }
     return got;
   }
 };

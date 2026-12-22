@@ -27,6 +27,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Aircraft colored by altitude (optional) and drawn in a shape that follows
   the ADS-B emitter category.
 
+### Fixed
+
+- Random restarts: the aircraft feed was read with a call that waits without
+  yielding, so a stalled or cut-off download starved the idle task and the task
+  watchdog restarted the board. The reader now waits with a delay and stops at
+  the end of the body.
+
 ### Changed
 
 - Added 5 / 10 / 20 nm ranges ahead of 30 / 50 / 100 / 150; the default is now 10.
